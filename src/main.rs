@@ -1,10 +1,10 @@
-use clap::Parser;
+use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 use std::fs;
 use serde::{Deserialize, Serialize};
 
 #[derive(Parser, Debug)]
-#[command(version, about, long_about = None)]
+#[command(version, about, long_about = None, disable_help_subcommand = true)]
 struct Args {
     /// Add a new project path
     #[arg(short, long)]
@@ -24,6 +24,82 @@ struct Args {
 
     /// Jump to a project by index or name
     project: Option<String>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Print the shell function that makes `tp` cd into projects.
+    /// Add `eval "$(teleproj init zsh)"` to your shell config.
+    Init {
+        /// The shell to generate the function for
+        shell: Option<Shell>,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum Shell {
+    Bash,
+    Zsh,
+}
+
+/// Set by the shell function from `teleproj init`. When it is set, a jump
+/// prints `CD_MARKER` + path, so the function only cds on a real jump.
+const WRAPPER_ENV: &str = "TELEPROJ_WRAPPER";
+const CD_MARKER: &str = "__teleproj_cd__:";
+
+/// The `tp` function for bash and zsh. It cds only when teleproj marks its
+/// output as a jump, and prints any other output unchanged.
+const POSIX_INIT: &str = r#"tp() {
+    local __tp_out __tp_status
+    __tp_out="$(TELEPROJ_WRAPPER=1 command teleproj "$@")"
+    __tp_status=$?
+    case "$__tp_out" in
+        __teleproj_cd__:*) cd -- "${__tp_out#__teleproj_cd__:}" ;;
+        *) [ -n "$__tp_out" ] && printf '%s\n' "$__tp_out" ;;
+    esac
+    return $__tp_status
+}
+"#;
+
+/// Shown when `teleproj init` is run without a shell.
+fn missing_shell_message() -> String {
+    let shells: Vec<String> = Shell::value_variants()
+        .iter()
+        .filter_map(|shell| shell.to_possible_value())
+        .map(|value| value.get_name().to_string())
+        .collect();
+    format!(
+        "Error: Choose a shell: teleproj init <SHELL>\n\
+         Supported shells: {}\n\n\
+         Add the line for your shell to its config file:\n  \
+         eval \"$(teleproj init zsh)\"    # ~/.zshrc\n  \
+         eval \"$(teleproj init bash)\"   # ~/.bashrc",
+        shells.join(", ")
+    )
+}
+
+fn init_script(shell: Shell) -> &'static str {
+    match shell {
+        Shell::Bash | Shell::Zsh => POSIX_INIT,
+    }
+}
+
+/// What a jump prints: the bare path, or the path with the cd marker when
+/// running inside the `tp` function.
+fn jump_output(path: &str, in_wrapper: bool) -> String {
+    if in_wrapper {
+        format!("{}{}", CD_MARKER, path)
+    } else {
+        path.to_string()
+    }
+}
+
+fn print_jump(path: &str) {
+    let in_wrapper = std::env::var_os(WRAPPER_ENV).is_some();
+    println!("{}", jump_output(path, in_wrapper));
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -133,6 +209,9 @@ fn validate_name(config: &Config, name: &str, path: &str) -> Result<(), String> 
             "Name '{}' is a number and would clash with project indices",
             name
         ));
+    }
+    if name.eq_ignore_ascii_case("init") {
+        return Err("Name 'init' is reserved for the `teleproj init` command".to_string());
     }
     let taken = config.projects.iter().any(|p| {
         p.path != path
@@ -263,7 +342,7 @@ fn find_and_print_path(query: &str) {
 
     if let Ok(index) = query.parse::<usize>() {
         if let Some(project) = projects.get(index) {
-            println!("{}", project.path);
+            print_jump(&project.path);
             return;
         }
     }
@@ -274,7 +353,7 @@ fn find_and_print_path(query: &str) {
             .as_deref()
             .is_some_and(|name| name.eq_ignore_ascii_case(query))
     }) {
-        println!("{}", project.path);
+        print_jump(&project.path);
         return;
     }
 
@@ -299,7 +378,7 @@ fn find_and_print_path(query: &str) {
             std::process::exit(1);
         }
         1 => {
-            println!("{}", matches[0].1.path);
+            print_jump(&matches[0].1.path);
         }
         _ => {
             eprintln!("Multiple projects match '{}'. Please choose:", query);
@@ -314,6 +393,17 @@ fn find_and_print_path(query: &str) {
 
 fn main() {
     let args = Args::parse();
+
+    if let Some(Command::Init { shell }) = args.command {
+        match shell {
+            Some(shell) => print!("{}", init_script(shell)),
+            None => {
+                eprintln!("{}", missing_shell_message());
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if let Some(add_path_str) = args.add.as_ref() {
         add_path(add_path_str.as_str(), args.name.as_deref());
@@ -423,6 +513,7 @@ mod tests {
         assert!(validate_name(&config, "", "/a/todo").is_err());
         assert!(validate_name(&config, "42", "/a/todo").is_err());
         assert!(validate_name(&config, "WEB", "/a/todo").is_err());
+        assert!(validate_name(&config, "Init", "/a/todo").is_err());
         // Re-using the same name on the same project is fine
         assert!(validate_name(&config, "web", "/a/blog").is_ok());
         assert!(validate_name(&config, "tasks", "/a/todo").is_ok());
@@ -473,5 +564,39 @@ mod tests {
         // e.g. a config written by a newer version
         assert!(parse_config("version = 2\n[[projects]]\npath = \"/a\"").is_err());
         assert!(parse_config("[[projects]]\npath = \"/a\"\nlast_used = 5").is_err());
+    }
+
+    #[test]
+    fn jump_output_is_marked_only_in_wrapper() {
+        assert_eq!(jump_output("/a/blog", false), "/a/blog");
+        assert_eq!(jump_output("/a/blog", true), "__teleproj_cd__:/a/blog");
+    }
+
+    #[test]
+    fn init_script_matches_marker_and_env() {
+        let script = init_script(Shell::Zsh);
+        assert!(script.contains(CD_MARKER));
+        assert!(script.contains(&format!("{}=1", WRAPPER_ENV)));
+    }
+
+    #[test]
+    fn init_is_a_subcommand_and_projects_still_parse() {
+        let args = Args::try_parse_from(["teleproj", "init", "bash"]).unwrap();
+        assert!(matches!(args.command, Some(Command::Init { shell: Some(Shell::Bash) })));
+
+        let args = Args::try_parse_from(["teleproj", "blog"]).unwrap();
+        assert_eq!(args.project.as_deref(), Some("blog"));
+        assert!(args.command.is_none());
+
+        assert!(Args::try_parse_from(["teleproj", "init", "tcsh"]).is_err());
+
+        let args = Args::try_parse_from(["teleproj", "init"]).unwrap();
+        assert!(matches!(args.command, Some(Command::Init { shell: None })));
+    }
+
+    #[test]
+    fn missing_shell_message_lists_every_shell() {
+        let message = missing_shell_message();
+        assert!(message.contains("Supported shells: bash, zsh"));
     }
 }
