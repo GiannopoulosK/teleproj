@@ -6,12 +6,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
+    /// Add a new project path
     #[arg(short, long)]
     add: Option<String>,
 
+    /// Give the project a custom name (use with --add)
+    #[arg(short, long, requires = "add")]
+    name: Option<String>,
+
+    /// Remove a project by index
     #[arg(short, long)]
     remove: Option<String>,
 
+    /// List saved projects
     #[arg(short, long)]
     list: bool,
 
@@ -19,9 +26,47 @@ struct Args {
     project: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Project {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+impl Project {
+    /// The custom name if one is set, otherwise the folder name.
+    fn display_name(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| get_project_name(Path::new(&self.path)))
+    }
+}
+
+#[derive(Serialize, Deserialize, Default, Debug)]
 struct Config {
+    #[serde(default)]
+    projects: Vec<Project>,
+}
+
+/// On-disk format. Older versions stored a plain `paths = [...]` list;
+/// those entries are read and migrated into `projects` on load.
+#[derive(Deserialize, Default)]
+struct RawConfig {
+    #[serde(default)]
     paths: Vec<String>,
+    #[serde(default)]
+    projects: Vec<Project>,
+}
+
+fn parse_config(content: &str) -> Result<Config, toml::de::Error> {
+    let raw: RawConfig = toml::from_str(content)?;
+    let mut projects = raw.projects;
+    for path in raw.paths {
+        if !projects.iter().any(|p| p.path == path) {
+            projects.push(Project { path, name: None });
+        }
+    }
+    Ok(Config { projects })
 }
 
 fn get_config_path() -> PathBuf {
@@ -35,7 +80,7 @@ fn load_config() -> Config {
     if config_path.exists() {
         let content = fs::read_to_string(&config_path)
             .expect("Failed to read config file");
-        toml::from_str(&content)
+        parse_config(&content)
             .unwrap_or_else(|_| {
                 eprintln!("Warning: Invalid config file format, using defaults");
                 Config::default()
@@ -65,7 +110,30 @@ fn get_project_name(path: &Path) -> String {
         .to_string()
 }
 
-fn add_path(path_str: &str) {
+/// Checks that `name` can be used as a custom name for the project at `path`.
+fn validate_name(config: &Config, name: &str, path: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("Name cannot be empty".to_string());
+    }
+    if name.parse::<usize>().is_ok() {
+        return Err(format!(
+            "Name '{}' is a number and would clash with project indices",
+            name
+        ));
+    }
+    let taken = config.projects.iter().any(|p| {
+        p.path != path
+            && p.name
+                .as_deref()
+                .is_some_and(|existing| existing.eq_ignore_ascii_case(name))
+    });
+    if taken {
+        return Err(format!("Name '{}' is already used by another project", name));
+    }
+    Ok(())
+}
+
+fn add_path(path_str: &str, name: Option<&str>) {
     if !is_valid_path(path_str) {
         eprintln!("Error: The path '{}' does not exist.", path_str);
         std::process::exit(1);
@@ -76,34 +144,53 @@ fn add_path(path_str: &str) {
     let path_string = canonical_path.display().to_string();
 
     let mut config = load_config();
-    
-    // Check if path already exists
-    if config.paths.contains(&path_string) {
-        println!("Path already exists: {}", path_string);
+
+    if let Some(name) = name {
+        if let Err(message) = validate_name(&config, name, &path_string) {
+            eprintln!("Error: {}", message);
+            std::process::exit(1);
+        }
+    }
+
+    // If the path is already saved, only update its name (when one was given)
+    if let Some(existing) = config.projects.iter_mut().find(|p| p.path == path_string) {
+        match name {
+            Some(name) => {
+                existing.name = Some(name.to_string());
+                save_config(&config);
+                println!("Named {} as '{}'", path_string, name);
+            }
+            None => println!("Path already exists: {}", path_string),
+        }
         return;
     }
 
-    config.paths.push(path_string.clone());
+    config.projects.push(Project {
+        path: path_string.clone(),
+        name: name.map(str::to_string),
+    });
     save_config(&config);
-    println!("Added path: {}", path_string);
+    match name {
+        Some(name) => println!("Added path: {} as '{}'", path_string, name),
+        None => println!("Added path: {}", path_string),
+    }
 }
 
-fn get_paths() -> Vec<PathBuf> {
+fn get_projects() -> Vec<Project> {
     let config = load_config();
-    config.paths
-        .iter()
-        .map(|p| PathBuf::from(p))
-        .filter(|path| path.exists()) 
+    config.projects
+        .into_iter()
+        .filter(|project| Path::new(&project.path).exists())
         .collect()
 }
 
 fn remove_path_by_index(index: usize) {
     let mut config = load_config();
-    
-    if index < config.paths.len() {
-        let removed = config.paths.remove(index);
+
+    if index < config.projects.len() {
+        let removed = config.projects.remove(index);
         save_config(&config);
-        println!("Removed path: {}", removed);
+        println!("Removed path: {}", removed.path);
     } else {
         eprintln!("Error: Index {} is out of range", index);
         std::process::exit(1);
@@ -146,24 +233,45 @@ fn calculate_match_score(project_name: &str, query: &str) -> i32 {
     }
 }
 
+/// Scores a project against the query using both its custom name (if any)
+/// and its folder name, keeping the better of the two.
+fn project_match_score(project: &Project, query: &str) -> i32 {
+    let folder_score = calculate_match_score(&get_project_name(Path::new(&project.path)), query);
+    let name_score = project
+        .name
+        .as_deref()
+        .map(|name| calculate_match_score(name, query))
+        .unwrap_or(0);
+    folder_score.max(name_score)
+}
+
 fn find_and_print_path(query: &str) {
-    let paths = get_paths();
-    
+    let projects = get_projects();
+
     if let Ok(index) = query.parse::<usize>() {
-        if let Some(path) = paths.get(index) {
-            println!("{}", path.display());
+        if let Some(project) = projects.get(index) {
+            println!("{}", project.path);
             return;
         }
     }
-    
-    let mut matches: Vec<(usize, &PathBuf, i32)> = paths
+
+    // An exact custom-name match always wins
+    if let Some(project) = projects.iter().find(|p| {
+        p.name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(query))
+    }) {
+        println!("{}", project.path);
+        return;
+    }
+
+    let mut matches: Vec<(usize, &Project, i32)> = projects
         .iter()
         .enumerate()
-        .filter_map(|(i, path)| {
-            let project_name = get_project_name(path);
-            let score = calculate_match_score(&project_name, query);
+        .filter_map(|(i, project)| {
+            let score = project_match_score(project, query);
             if score > 0 {
-                Some((i, path, score))
+                Some((i, project, score))
             } else {
                 None
             }
@@ -178,13 +286,12 @@ fn find_and_print_path(query: &str) {
             std::process::exit(1);
         }
         1 => {
-            println!("{}", matches[0].1.display());
+            println!("{}", matches[0].1.path);
         }
         _ => {
             eprintln!("Multiple projects match '{}'. Please choose:", query);
-            for (i, (original_index, path, _score)) in matches.iter().take(5).enumerate() {
-                let project_name = get_project_name(path);
-                eprintln!("  {}: {} (index {})", i, project_name, original_index);
+            for (i, (original_index, project, _score)) in matches.iter().take(5).enumerate() {
+                eprintln!("  {}: {} (index {})", i, project.display_name(), original_index);
             }
             eprintln!("\nUse the specific index number to jump to a project.");
             std::process::exit(1);
@@ -196,7 +303,7 @@ fn main() {
     let args = Args::parse();
 
     if let Some(add_path_str) = args.add.as_ref() {
-        add_path(add_path_str.as_str());
+        add_path(add_path_str.as_str(), args.name.as_deref());
         return;
     }
 
@@ -212,14 +319,13 @@ fn main() {
     }
 
     if args.list {
-        let paths = get_paths();
-        if paths.is_empty() {
+        let projects = get_projects();
+        if projects.is_empty() {
             println!("No paths saved yet. Use --add to add some!");
         } else {
             println!("Saved projects:");
-            for (i, path) in paths.iter().enumerate() {
-                let project_name = get_project_name(path);
-                println!("{}: {} ({})", i, project_name, path.display());
+            for (i, project) in projects.iter().enumerate() {
+                println!("{}: {} ({})", i, project.display_name(), project.path);
             }
         }
         return;
@@ -231,4 +337,89 @@ fn main() {
     }
 
     println!("Use --help for usage information");
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(path: &str, name: Option<&str>) -> Project {
+        Project {
+            path: path.to_string(),
+            name: name.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn migrates_legacy_paths_format() {
+        let config = parse_config(r#"paths = ["/a/blog", "/a/todo"]"#).unwrap();
+        assert_eq!(
+            config.projects,
+            vec![project("/a/blog", None), project("/a/todo", None)]
+        );
+    }
+
+    #[test]
+    fn parses_projects_with_names() {
+        let content = r#"
+            [[projects]]
+            path = "/a/blog"
+            name = "web"
+
+            [[projects]]
+            path = "/a/todo"
+        "#;
+        let config = parse_config(content).unwrap();
+        assert_eq!(
+            config.projects,
+            vec![project("/a/blog", Some("web")), project("/a/todo", None)]
+        );
+    }
+
+    #[test]
+    fn legacy_paths_are_not_duplicated() {
+        let content = r#"
+            paths = ["/a/blog"]
+            [[projects]]
+            path = "/a/blog"
+            name = "web"
+        "#;
+        let config = parse_config(content).unwrap();
+        assert_eq!(config.projects, vec![project("/a/blog", Some("web"))]);
+    }
+
+    #[test]
+    fn saved_config_round_trips() {
+        let config = Config {
+            projects: vec![project("/a/blog", Some("web")), project("/a/todo", None)],
+        };
+        let content = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(parse_config(&content).unwrap().projects, config.projects);
+    }
+
+    #[test]
+    fn display_name_prefers_custom_name() {
+        assert_eq!(project("/a/blog", Some("web")).display_name(), "web");
+        assert_eq!(project("/a/blog", None).display_name(), "blog");
+    }
+
+    #[test]
+    fn validate_name_rules() {
+        let config = Config {
+            projects: vec![project("/a/blog", Some("web"))],
+        };
+        assert!(validate_name(&config, "", "/a/todo").is_err());
+        assert!(validate_name(&config, "42", "/a/todo").is_err());
+        assert!(validate_name(&config, "WEB", "/a/todo").is_err());
+        // Re-using the same name on the same project is fine
+        assert!(validate_name(&config, "web", "/a/blog").is_ok());
+        assert!(validate_name(&config, "tasks", "/a/todo").is_ok());
+    }
+
+    #[test]
+    fn matches_on_custom_name_or_folder_name() {
+        let p = project("/a/blog-app", Some("web"));
+        assert!(project_match_score(&p, "web") > 0);
+        assert!(project_match_score(&p, "blog") > 0);
+        assert_eq!(project_match_score(&p, "xyz"), 0);
+    }
 }
