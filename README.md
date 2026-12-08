@@ -44,17 +44,15 @@ It works by maintaining a simple config file (`~/.teleproj.toml`) with your proj
 
 ## Shell Integration
 
-Add this helper function to your shell config (`~/.zshrc` or `~/.bashrc`):
+A program can't change your shell's folder, so `tp` is a small shell function that runs
+`teleproj` and `cd`s into the project it finds. Add one line to your shell config:
 
 ```sh
-tp() {
-    output="$(teleproj "$@")"
-    if [ -d "$output" ]; then
-        cd "$output"
-    else
-        echo "$output"
-    fi
-}
+# ~/.zshrc
+eval "$(teleproj init zsh)"
+
+# ~/.bashrc
+eval "$(teleproj init bash)"
 ```
 
 Reload your shell:
@@ -63,14 +61,23 @@ Reload your shell:
 source ~/.zshrc
 ```
 
-Now you can use `tp` to jump into projects.
+Now you can use `tp` to jump into projects. Run `teleproj init zsh` on its own to see the
+function it adds.
+
+`tp` only `cd`s on an actual jump. Every other output (`--list`, errors, messages) is printed
+as is. Running `teleproj <project>` directly still just prints the path, for use in scripts.
+
+If you copied the older `tp()` function into your config by hand, replace it with the line above.
 
 ---
 
 ## Usage
 
 ```sh
-Usage: teleproj [OPTIONS] [PROJECT]
+Usage: teleproj [OPTIONS] [PROJECT] [COMMAND]
+
+Commands:
+  init  Print the shell function that makes `tp` cd into projects. Add `eval "$(teleproj init zsh)"` to your shell config
 
 Arguments:
   [PROJECT]  Jump to a project by index or name
@@ -101,7 +108,7 @@ teleproj --add ~/Work/blog-app --name work-blog
 ```
 
 Running `--add` with `--name` on a path that is already saved just sets its name.
-Names are case-insensitive, must be unique and cannot be plain numbers (those are indices).
+Names are case-insensitive, must be unique and cannot be plain numbers (those are indices) or `init`.
 
 List saved projects:
 
