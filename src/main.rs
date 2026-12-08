@@ -27,6 +27,7 @@ struct Args {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct Project {
     path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,7 +51,11 @@ struct Config {
 
 /// On-disk format. Older versions stored a plain `paths = [...]` list;
 /// those entries are read and migrated into `projects` on load.
+///
+/// Unknown fields are rejected rather than ignored: a config written by a
+/// newer version must not be read as empty and then overwritten.
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct RawConfig {
     #[serde(default)]
     paths: Vec<String>,
@@ -74,20 +79,28 @@ fn get_config_path() -> PathBuf {
     home.join(".teleproj.toml")
 }
 
-fn load_config() -> Config {
-    let config_path = get_config_path();
-    
-    if config_path.exists() {
-        let content = fs::read_to_string(&config_path)
-            .expect("Failed to read config file");
-        parse_config(&content)
-            .unwrap_or_else(|_| {
-                eprintln!("Warning: Invalid config file format, using defaults");
-                Config::default()
-            })
-    } else {
-        Config::default()
+/// Reads the config at `path`. A missing file is an empty config; a file
+/// that cannot be read or parsed is an error, so it is never overwritten.
+fn read_config(path: &Path) -> Result<Config, String> {
+    if !path.exists() {
+        return Ok(Config::default());
     }
+    let content = fs::read_to_string(path)
+        .map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
+    parse_config(&content).map_err(|e| {
+        format!(
+            "Could not parse {}:\n{}\nFix or remove the file; it was left unchanged.",
+            path.display(),
+            e
+        )
+    })
+}
+
+fn load_config() -> Config {
+    read_config(&get_config_path()).unwrap_or_else(|message| {
+        eprintln!("Error: {}", message);
+        std::process::exit(1);
+    })
 }
 
 fn save_config(config: &Config) {
@@ -421,5 +434,44 @@ mod tests {
         assert!(project_match_score(&p, "web") > 0);
         assert!(project_match_score(&p, "blog") > 0);
         assert_eq!(project_match_score(&p, "xyz"), 0);
+    }
+
+    /// A unique, empty temp folder for one test.
+    fn temp_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("teleproj-test-{}-{}", std::process::id(), test));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn missing_config_file_is_empty() {
+        let path = temp_dir("missing").join(".teleproj.toml");
+        assert!(read_config(&path).unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn invalid_config_file_is_an_error() {
+        let path = temp_dir("invalid").join(".teleproj.toml");
+        fs::write(&path, "this is not = = toml").unwrap();
+        let message = read_config(&path).unwrap_err();
+        assert!(message.contains("left unchanged"));
+        // The file itself is untouched
+        assert_eq!(fs::read_to_string(&path).unwrap(), "this is not = = toml");
+    }
+
+    #[test]
+    fn valid_config_file_is_read() {
+        let path = temp_dir("valid").join(".teleproj.toml");
+        fs::write(&path, "[[projects]]\npath = \"/a/blog\"\n").unwrap();
+        assert_eq!(read_config(&path).unwrap().projects, vec![project("/a/blog", None)]);
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        // e.g. a config written by a newer version
+        assert!(parse_config("version = 2\n[[projects]]\npath = \"/a\"").is_err());
+        assert!(parse_config("[[projects]]\npath = \"/a\"\nlast_used = 5").is_err());
     }
 }
