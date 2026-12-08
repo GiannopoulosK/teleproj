@@ -9,6 +9,7 @@ It works by maintaining a simple config file (`~/.teleproj.toml`) with your proj
 
 * 🚀 Jump into projects by **index** or **name**
 * ➕ Add new project paths (`--add`)
+* 🏷️ Give projects custom names (`--add <PATH> --name <NAME>`)
 * ➖ Remove paths by index (`--remove`)
 * 📋 List all saved projects (`--list`)
 * 🔍 Fuzzy matching for project names
@@ -76,6 +77,7 @@ Arguments:
 
 Options:
   -a, --add <PATH>       Add a new project path
+  -n, --name <NAME>      Give the project a custom name (use with --add)
   -r, --remove <INDEX>   Remove a project by index
   -l, --list             List saved projects
   -h, --help             Print help
@@ -91,6 +93,15 @@ teleproj --add ~/Projects/blog-app
 teleproj --add ~/Projects/todo-cli
 teleproj --add ~/Projects/game-engine
 ```
+
+Give a project a custom name (useful when two folders share a name):
+
+```sh
+teleproj --add ~/Work/blog-app --name work-blog
+```
+
+Running `--add` with `--name` on a path that is already saved just sets its name.
+Names are case-insensitive, must be unique and cannot be plain numbers (those are indices).
 
 List saved projects:
 
@@ -114,7 +125,12 @@ Jump by name:
 ```sh
 tp blog
 # → cd into ~/Projects/blog-app
+
+tp work-blog
+# → cd into ~/Work/blog-app (an exact custom name always wins)
 ```
+
+Fuzzy matching looks at both the custom name and the folder name.
 
 Remove a project:
 
@@ -135,12 +151,19 @@ Projects are stored in:
 Example:
 
 ```toml
-paths = [
-  "/home/user/Projects/blog-app",
-  "/home/user/Projects/todo-cli",
-  "/home/user/Projects/game-engine"
-]
+[[projects]]
+path = "/home/user/Projects/blog-app"
+
+[[projects]]
+path = "/home/user/Projects/todo-cli"
+
+[[projects]]
+path = "/home/user/Work/blog-app"
+name = "work-blog"
 ```
+
+Older config files that use `paths = [...]` are still read, and are converted to
+this format the next time teleproj saves the config.
 
 ---
     
