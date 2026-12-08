@@ -145,6 +145,9 @@ Remove a project:
 teleproj --remove 2
 ```
 
+Projects whose folder no longer exists stay in the list, marked `[missing]`, so the
+numbers shown by `--list` are always the ones `--remove` and `tp <index>` use.
+
 ---
 
 ## Config File

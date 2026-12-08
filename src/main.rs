@@ -111,6 +111,10 @@ struct Project {
 }
 
 impl Project {
+    fn exists(&self) -> bool {
+        Path::new(&self.path).exists()
+    }
+
     /// The custom name if one is set, otherwise the folder name.
     fn display_name(&self) -> String {
         self.name
@@ -268,12 +272,31 @@ fn add_path(path_str: &str, name: Option<&str>) {
     }
 }
 
+/// All saved projects, including ones whose folder no longer exists, so the
+/// indices shown by --list are the same ones --remove and jumps use.
 fn get_projects() -> Vec<Project> {
-    let config = load_config();
-    config.projects
-        .into_iter()
-        .filter(|project| Path::new(&project.path).exists())
-        .collect()
+    load_config().projects
+}
+
+/// The line --list prints for one project.
+fn list_line(index: usize, project: &Project, exists: bool) -> String {
+    let line = format!("{}: {} ({})", index, project.display_name(), project.path);
+    if exists {
+        line
+    } else {
+        format!("{} [missing]", line)
+    }
+}
+
+fn exit_missing(index: usize, project: &Project) -> ! {
+    eprintln!(
+        "Error: The folder for '{}' no longer exists: {}\n\
+         Remove it with `teleproj --remove {}`.",
+        project.display_name(),
+        project.path,
+        index
+    );
+    std::process::exit(1);
 }
 
 fn remove_path_by_index(index: usize) {
@@ -342,24 +365,32 @@ fn find_and_print_path(query: &str) {
 
     if let Ok(index) = query.parse::<usize>() {
         if let Some(project) = projects.get(index) {
+            if !project.exists() {
+                exit_missing(index, project);
+            }
             print_jump(&project.path);
             return;
         }
     }
 
     // An exact custom-name match always wins
-    if let Some(project) = projects.iter().find(|p| {
+    if let Some((index, project)) = projects.iter().enumerate().find(|(_, p)| {
         p.name
             .as_deref()
             .is_some_and(|name| name.eq_ignore_ascii_case(query))
     }) {
+        if !project.exists() {
+            exit_missing(index, project);
+        }
         print_jump(&project.path);
         return;
     }
 
+    // Fuzzy matching skips missing folders but keeps the --list indices
     let mut matches: Vec<(usize, &Project, i32)> = projects
         .iter()
         .enumerate()
+        .filter(|(_, project)| project.exists())
         .filter_map(|(i, project)| {
             let score = project_match_score(project, query);
             if score > 0 {
@@ -428,7 +459,7 @@ fn main() {
         } else {
             println!("Saved projects:");
             for (i, project) in projects.iter().enumerate() {
-                println!("{}: {} ({})", i, project.display_name(), project.path);
+                println!("{}", list_line(i, project, project.exists()));
             }
         }
         return;
@@ -598,5 +629,12 @@ mod tests {
     fn missing_shell_message_lists_every_shell() {
         let message = missing_shell_message();
         assert!(message.contains("Supported shells: bash, zsh"));
+    }
+
+    #[test]
+    fn list_line_marks_missing_projects() {
+        let p = project("/a/blog", Some("web"));
+        assert_eq!(list_line(3, &p, true), "3: web (/a/blog)");
+        assert_eq!(list_line(3, &p, false), "3: web (/a/blog) [missing]");
     }
 }
