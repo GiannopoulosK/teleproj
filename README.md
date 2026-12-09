@@ -12,6 +12,7 @@ It works by maintaining a simple config file (`~/.teleproj.toml`) with your proj
 * ➕ Add new project paths (`--add`)
 * 🏷️ Give projects custom names (`--add <PATH> --name <NAME>`)
 * ➖ Remove projects by index or name (`--remove`)
+* 🧹 Remove every project whose folder is gone (`--prune`)
 * 📋 List all saved projects (`--list`)
 * 🔍 Fuzzy matching for project names
 * ⇥ Tab completion of project names in bash and zsh
@@ -108,6 +109,7 @@ Options:
   -n, --name <NAME>          Give the project a custom name (use with --add)
   -r, --remove <INDEX|NAME>  Remove a project by index or exact name
   -l, --list                 List saved projects
+      --prune                Remove every project whose folder no longer exists (asks first)
   -h, --help                 Print help
   -V, --version              Print version
 ```
@@ -182,6 +184,18 @@ and asks for the index instead.
 
 Projects whose folder no longer exists stay in the list, marked `[missing]`, so the
 numbers shown by `--list` are always the ones `--remove` and `tp <index>` use.
+
+Remove all of them at once with `--prune`. It lists the missing projects and asks before
+removing anything, in case a folder is only missing because a drive isn't mounted:
+
+```sh
+teleproj --prune
+# These projects' folders no longer exist:
+#   3: old-site (/home/user/Projects/old-site) [missing]
+# Remove 1 project(s)? [y/N]
+```
+
+Indices after the removed projects move up, so check `--list` again afterwards.
 
 ---
 

@@ -19,6 +19,10 @@ pub struct Args {
     #[arg(short, long)]
     pub list: bool,
 
+    /// Remove every project whose folder no longer exists (asks first)
+    #[arg(long)]
+    pub prune: bool,
+
     /// Jump to a project by index or name
     pub project: Option<String>,
 
