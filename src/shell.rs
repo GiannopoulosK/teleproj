@@ -21,37 +21,49 @@ const POSIX_INIT: &str = r#"tp() {
 "#;
 
 /// Bash completion for `tp` and `teleproj`: the first argument completes
-/// project names (ignoring case), and `--add` uses bash's own file completion.
+/// project names (ignoring case), `--remove` completes names including
+/// missing projects, and `--add` uses bash's own file completion.
 const BASH_COMPLETION: &str = r#"_teleproj_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local name quoted
+    local flag name quoted
     COMPREPLY=()
     case "$prev" in
         -a|--add) compopt -o default 2>/dev/null; return 0 ;;
+        -r|--remove) flag=--complete-all-names ;;
+        *)
+            [ "$COMP_CWORD" -eq 1 ] || return 0
+            case "$cur" in -*) return 0 ;; esac
+            flag=--complete-names ;;
     esac
-    [ "$COMP_CWORD" -eq 1 ] || return 0
-    case "$cur" in -*) return 0 ;; esac
     while IFS= read -r name; do
         if [[ "${name,,}" == "${cur,,}"* ]]; then
             printf -v quoted '%q' "$name"
             COMPREPLY+=("$quoted")
         fi
-    done < <(command teleproj --complete-names 2>/dev/null)
+    done < <(command teleproj "$flag" 2>/dev/null)
 }
 complete -F _teleproj_complete tp teleproj
 "#;
 
 /// Zsh completion for `tp` and `teleproj`: the first argument completes
-/// project names (ignoring case), and `--add` uses zsh's own file completion.
+/// project names (ignoring case), `--remove` completes names including
+/// missing projects, and `--add` uses zsh's own file completion.
 /// `compdef` only exists after `compinit`, so it is skipped when missing.
 const ZSH_COMPLETION: &str = r#"_teleproj_complete() {
+    local flag
     if [[ ${words[CURRENT-1]} == (-a|--add) ]]; then
         _files
+        return
+    elif [[ ${words[CURRENT-1]} == (-r|--remove) ]]; then
+        flag=--complete-all-names
     elif (( CURRENT == 2 )) && [[ $PREFIX != -* ]]; then
-        local -a names
-        names=(${(f)"$(command teleproj --complete-names 2>/dev/null)"})
-        compadd -M 'm:{a-zA-Z}={A-Za-z}' -a names
+        flag=--complete-names
+    else
+        return 1
     fi
+    local -a names
+    names=(${(f)"$(command teleproj $flag 2>/dev/null)"})
+    compadd -M 'm:{a-zA-Z}={A-Za-z}' -a names
 }
 if (( $+functions[compdef] )); then
     compdef _teleproj_complete tp teleproj
@@ -133,5 +145,14 @@ mod tests {
         assert!(zsh.starts_with(POSIX_INIT));
         assert!(zsh.contains("--complete-names"));
         assert!(zsh.contains("compdef _teleproj_complete tp teleproj"));
+    }
+
+    #[test]
+    fn init_script_completes_all_names_after_remove() {
+        for shell in [Shell::Bash, Shell::Zsh] {
+            let script = init_script(shell);
+            assert!(script.contains("-r|--remove"));
+            assert!(script.contains("--complete-all-names"));
+        }
     }
 }

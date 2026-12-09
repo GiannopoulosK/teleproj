@@ -10,7 +10,7 @@ It works by maintaining a simple config file (`~/.teleproj.toml`) with your proj
 * 🚀 Jump into projects by **index** or **name**
 * ➕ Add new project paths (`--add`)
 * 🏷️ Give projects custom names (`--add <PATH> --name <NAME>`)
-* ➖ Remove paths by index (`--remove`)
+* ➖ Remove projects by index or name (`--remove`)
 * 📋 List all saved projects (`--list`)
 * 🔍 Fuzzy matching for project names
 * ⇥ Tab completion of project names in bash and zsh
@@ -78,10 +78,11 @@ The same line also sets up tab completion for `tp` and `teleproj`:
 tp bl<TAB>        # → tp blog-app
 tp <TAB>          # lists every project name
 tp --add ~/Pro<TAB>   # normal file/folder completion
+tp --remove ol<TAB>   # → tp --remove old-site (missing projects too)
 ```
 
 Completion offers each project's custom name and folder name, ignoring case. Projects
-whose folder no longer exists are left out. In zsh, put the `eval` line **after**
+whose folder no longer exists are left out, except after `--remove`. In zsh, put the `eval` line **after**
 `compinit` (most frameworks such as oh-my-zsh run it for you); otherwise only the `tp`
 function is set up. If you set up `tp` before completion existed, open a new shell to
 pick it up.
@@ -100,12 +101,12 @@ Arguments:
   [PROJECT]  Jump to a project by index or name
 
 Options:
-  -a, --add <PATH>       Add a new project path
-  -n, --name <NAME>      Give the project a custom name (use with --add)
-  -r, --remove <INDEX>   Remove a project by index
-  -l, --list             List saved projects
-  -h, --help             Print help
-  -V, --version          Print version
+  -a, --add <PATH>           Add a new project path
+  -n, --name <NAME>          Give the project a custom name (use with --add)
+  -r, --remove <INDEX|NAME>  Remove a project by index or exact name
+  -l, --list                 List saved projects
+  -h, --help                 Print help
+  -V, --version              Print version
 ```
 
 ### Examples
@@ -156,11 +157,16 @@ tp work-blog
 
 Fuzzy matching looks at both the custom name and the folder name.
 
-Remove a project:
+Remove a project by index or name:
 
 ```sh
 teleproj --remove 2
+teleproj --remove work-blog
 ```
+
+Removing never uses fuzzy matching: the name must be a project's exact custom name or
+folder name (ignoring case). If several projects share a folder name, teleproj lists them
+and asks for the index instead.
 
 Projects whose folder no longer exists stay in the list, marked `[missing]`, so the
 numbers shown by `--list` are always the ones `--remove` and `tp <index>` use.

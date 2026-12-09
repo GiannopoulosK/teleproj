@@ -6,7 +6,7 @@ mod shell;
 use clap::Parser;
 use cli::{Args, Command};
 use config::{Project, get_projects, load_config, save_config, validate_name};
-use matching::{find_and_print_path, print_completion_names};
+use matching::{find_and_print_path, print_completion_names, resolve_error_message, resolve_exact};
 use shell::{init_script, missing_shell_message};
 use std::fs;
 use std::path::Path;
@@ -67,16 +67,23 @@ fn list_line(index: usize, project: &Project, exists: bool) -> String {
     }
 }
 
-fn remove_path_by_index(index: usize) {
+/// Removes the project `query` names: an index or an exact name.
+fn remove_project(query: &str) {
     let mut config = load_config();
 
-    if index < config.projects.len() {
-        let removed = config.projects.remove(index);
-        save_config(&config);
-        println!("Removed path: {}", removed.path);
-    } else {
-        eprintln!("Error: Index {} is out of range", index);
-        std::process::exit(1);
+    match resolve_exact(&config.projects, query) {
+        Ok(index) => {
+            let removed = config.projects.remove(index);
+            save_config(&config);
+            println!("Removed path: {}", removed.path);
+        }
+        Err(error) => {
+            eprintln!(
+                "Error: {}",
+                resolve_error_message(&error, &config.projects, query, "--remove")
+            );
+            std::process::exit(1);
+        }
     }
 }
 
@@ -94,8 +101,8 @@ fn main() {
         return;
     }
 
-    if args.complete_names {
-        print_completion_names();
+    if args.complete_names || args.complete_all_names {
+        print_completion_names(args.complete_all_names);
         return;
     }
 
@@ -104,14 +111,8 @@ fn main() {
         return;
     }
 
-    if let Some(remove_index) = args.remove.as_ref() {
-        match remove_index.parse::<usize>() {
-            Ok(index) => remove_path_by_index(index),
-            Err(_) => {
-                eprintln!("Error: Remove argument must be a valid number");
-                std::process::exit(1);
-            }
-        }
+    if let Some(query) = args.remove.as_ref() {
+        remove_project(query);
         return;
     }
 

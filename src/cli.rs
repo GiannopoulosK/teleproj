@@ -11,8 +11,8 @@ pub struct Args {
     #[arg(short, long, requires = "add")]
     pub name: Option<String>,
 
-    /// Remove a project by index
-    #[arg(short, long)]
+    /// Remove a project by index or exact name
+    #[arg(short, long, value_name = "INDEX|NAME")]
     pub remove: Option<String>,
 
     /// List saved projects
@@ -25,6 +25,10 @@ pub struct Args {
     /// Print the project names for shell completion, one per line
     #[arg(long, hide = true)]
     pub complete_names: bool,
+
+    /// Like --complete-names, but including missing projects (for --remove)
+    #[arg(long, hide = true)]
+    pub complete_all_names: bool,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -77,7 +81,19 @@ mod tests {
         assert!(args.complete_names);
         assert!(args.project.is_none());
 
+        let args = Args::try_parse_from(["teleproj", "--complete-all-names"]).unwrap();
+        assert!(args.complete_all_names);
+
         let help = Args::command().render_help().to_string();
         assert!(!help.contains("complete-names"));
+        assert!(!help.contains("complete-all-names"));
+    }
+
+    #[test]
+    fn remove_takes_an_index_or_a_name() {
+        let args = Args::try_parse_from(["teleproj", "--remove", "blog"]).unwrap();
+        assert_eq!(args.remove.as_deref(), Some("blog"));
+        let args = Args::try_parse_from(["teleproj", "-r", "2"]).unwrap();
+        assert_eq!(args.remove.as_deref(), Some("2"));
     }
 }

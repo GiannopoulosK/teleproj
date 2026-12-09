@@ -29,12 +29,88 @@ fn completion_names(projects: &[Project], exists: impl Fn(&Project) -> bool) -> 
     names
 }
 
-/// Prints the completion names. Prints nothing on a bad config: an error
-/// in the middle of a TAB press would only garble the prompt.
-pub fn print_completion_names() {
+/// Prints the completion names: only existing projects (for jumps), or all
+/// of them (for --remove). Prints nothing on a bad config: an error in the
+/// middle of a TAB press would only garble the prompt.
+pub fn print_completion_names(include_missing: bool) {
     if let Ok(config) = read_config(&get_config_path()) {
-        for name in completion_names(&config.projects, Project::exists) {
+        for name in completion_names(&config.projects, |p| include_missing || p.exists()) {
             println!("{}", name);
+        }
+    }
+}
+
+/// Why `resolve_exact` found no single project.
+#[derive(Debug, PartialEq)]
+pub enum ResolveError {
+    IndexOutOfRange(usize),
+    NotFound,
+    /// More than one project has this folder name; their indices.
+    Ambiguous(Vec<usize>),
+}
+
+/// Finds one project for a command that changes the config, such as
+/// --remove. Never fuzzy: `query` must be an index, an exact custom name, or
+/// a folder name only one project has (names ignore case). Missing projects
+/// count too.
+pub fn resolve_exact(projects: &[Project], query: &str) -> Result<usize, ResolveError> {
+    if let Ok(index) = query.parse::<usize>() {
+        return if index < projects.len() {
+            Ok(index)
+        } else {
+            Err(ResolveError::IndexOutOfRange(index))
+        };
+    }
+
+    if let Some(index) = projects.iter().position(|p| {
+        p.name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(query))
+    }) {
+        return Ok(index);
+    }
+
+    let by_folder: Vec<usize> = projects
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| get_project_name(Path::new(&p.path)).eq_ignore_ascii_case(query))
+        .map(|(i, _)| i)
+        .collect();
+    match by_folder.as_slice() {
+        [] => Err(ResolveError::NotFound),
+        [index] => Ok(*index),
+        _ => Err(ResolveError::Ambiguous(by_folder)),
+    }
+}
+
+/// The error message for a failed `resolve_exact`, without the `Error: `
+/// prefix. `action` is the command, e.g. "--remove".
+pub fn resolve_error_message(
+    error: &ResolveError,
+    projects: &[Project],
+    query: &str,
+    action: &str,
+) -> String {
+    match error {
+        ResolveError::IndexOutOfRange(index) => format!("Index {} is out of range", index),
+        ResolveError::NotFound => format!(
+            "No project is named '{}'. {} needs an index, or an exact custom or \
+             folder name; see --list.",
+            query, action
+        ),
+        ResolveError::Ambiguous(indices) => {
+            let lines: Vec<String> = indices
+                .iter()
+                .map(|&i| format!("  {}: {}", i, projects[i].path))
+                .collect();
+            format!(
+                "More than one project has the folder name '{}':\n{}\n\
+                 Use the index instead, e.g. `teleproj {} {}`.",
+                query,
+                lines.join("\n"),
+                action,
+                indices[0]
+            )
         }
     }
 }
@@ -202,6 +278,106 @@ mod tests {
         assert_eq!(
             completion_names(&config.projects, |_| true),
             vec!["blog", "todo"]
+        );
+    }
+
+    fn remove_fixture() -> Vec<Project> {
+        vec![
+            project("/a/blog-app", Some("web")),
+            project("/a/api", None),
+            project("/b/api", None),
+            project("/a/todo", None),
+            project("/x/web", None),
+        ]
+    }
+
+    #[test]
+    fn resolve_exact_by_index() {
+        let projects = remove_fixture();
+        assert_eq!(resolve_exact(&projects, "3"), Ok(3));
+        assert_eq!(
+            resolve_exact(&projects, "5"),
+            Err(ResolveError::IndexOutOfRange(5))
+        );
+    }
+
+    #[test]
+    fn resolve_exact_by_custom_or_folder_name_ignoring_case() {
+        let projects = remove_fixture();
+        assert_eq!(resolve_exact(&projects, "WEB"), Ok(0));
+        assert_eq!(resolve_exact(&projects, "blog-app"), Ok(0));
+        assert_eq!(resolve_exact(&projects, "Todo"), Ok(3));
+    }
+
+    #[test]
+    fn resolve_exact_prefers_custom_name_over_folder_name() {
+        // "web" is project 0's custom name and project 4's folder name
+        assert_eq!(resolve_exact(&remove_fixture(), "web"), Ok(0));
+    }
+
+    #[test]
+    fn resolve_exact_is_never_fuzzy() {
+        let projects = remove_fixture();
+        assert_eq!(
+            resolve_exact(&projects, "blog"),
+            Err(ResolveError::NotFound)
+        );
+        assert_eq!(resolve_exact(&projects, "tod"), Err(ResolveError::NotFound));
+        assert_eq!(resolve_exact(&projects, ""), Err(ResolveError::NotFound));
+    }
+
+    #[test]
+    fn resolve_exact_rejects_shared_folder_names() {
+        assert_eq!(
+            resolve_exact(&remove_fixture(), "api"),
+            Err(ResolveError::Ambiguous(vec![1, 2]))
+        );
+    }
+
+    #[test]
+    fn resolve_exact_finds_missing_projects() {
+        // resolve_exact never checks the disk, so these paths do not exist
+        let projects = vec![project("/does/not/exist/old-site", None)];
+        assert_eq!(resolve_exact(&projects, "old-site"), Ok(0));
+    }
+
+    #[test]
+    fn resolve_error_messages() {
+        let projects = remove_fixture();
+        let ambiguous = resolve_error_message(
+            &ResolveError::Ambiguous(vec![1, 2]),
+            &projects,
+            "api",
+            "--remove",
+        );
+        assert_eq!(
+            ambiguous,
+            "More than one project has the folder name 'api':\n  1: /a/api\n  2: /b/api\n\
+             Use the index instead, e.g. `teleproj --remove 1`."
+        );
+        let not_found =
+            resolve_error_message(&ResolveError::NotFound, &projects, "blog", "--remove");
+        assert!(not_found.starts_with("No project is named 'blog'. --remove needs"));
+        assert_eq!(
+            resolve_error_message(
+                &ResolveError::IndexOutOfRange(9),
+                &projects,
+                "9",
+                "--remove"
+            ),
+            "Index 9 is out of range"
+        );
+    }
+
+    #[test]
+    fn completion_names_for_remove_include_missing_projects() {
+        let projects = vec![
+            project("/a/blog", None),
+            project("/gone/todo", Some("tasks")),
+        ];
+        assert_eq!(
+            completion_names(&projects, |_| true),
+            vec!["blog", "tasks", "todo"]
         );
     }
 }
