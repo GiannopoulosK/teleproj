@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use std::path::{Path, PathBuf};
-use std::fs;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None, disable_help_subcommand = true)]
@@ -230,11 +230,9 @@ fn load_config() -> Config {
 
 fn save_config(config: &Config) {
     let config_path = get_config_path();
-    let content = toml::to_string_pretty(config)
-        .expect("Failed to serialize config");
-    
-    fs::write(&config_path, content)
-        .expect("Failed to write config file");
+    let content = toml::to_string_pretty(config).expect("Failed to serialize config");
+
+    fs::write(&config_path, content).expect("Failed to write config file");
 }
 
 fn is_valid_path(path: &str) -> bool {
@@ -269,7 +267,10 @@ fn validate_name(config: &Config, name: &str, path: &str) -> Result<(), String> 
                 .is_some_and(|existing| existing.eq_ignore_ascii_case(name))
     });
     if taken {
-        return Err(format!("Name '{}' is already used by another project", name));
+        return Err(format!(
+            "Name '{}' is already used by another project",
+            name
+        ));
     }
     Ok(())
 }
@@ -280,8 +281,7 @@ fn add_path(path_str: &str, name: Option<&str>) {
         std::process::exit(1);
     }
 
-    let canonical_path = fs::canonicalize(path_str)
-        .expect("Failed to canonicalize path");
+    let canonical_path = fs::canonicalize(path_str).expect("Failed to canonicalize path");
     let path_string = canonical_path.display().to_string();
 
     let mut config = load_config();
@@ -386,23 +386,23 @@ fn print_completion_names() {
 fn calculate_match_score(project_name: &str, query: &str) -> i32 {
     let project_lower = project_name.to_lowercase();
     let query_lower = query.to_lowercase();
-    
+
     if project_lower == query_lower {
         return 1000;
     }
-    
+
     if project_lower.starts_with(&query_lower) {
         return 500 + (query.len() as i32 * 10);
     }
-    
+
     if project_lower.contains(&query_lower) {
         return 100 + (query.len() as i32 * 5);
     }
-    
+
     let mut score = 0;
     let mut query_chars = query_lower.chars();
     let mut current_char = query_chars.next();
-    
+
     for c in project_lower.chars() {
         if let Some(query_char) = current_char {
             if c == query_char {
@@ -411,12 +411,8 @@ fn calculate_match_score(project_name: &str, query: &str) -> i32 {
             }
         }
     }
-    
-    if current_char.is_none() {
-        score
-    } else {
-        0
-    }
+
+    if current_char.is_none() { score } else { 0 }
 }
 
 /// Scores a project against the query using both its custom name (if any)
@@ -471,9 +467,9 @@ fn find_and_print_path(query: &str) {
             }
         })
         .collect();
-    
+
     matches.sort_by(|a, b| b.2.cmp(&a.2));
-    
+
     match matches.len() {
         0 => {
             eprintln!("Error: No project found matching '{}'", query);
@@ -485,7 +481,12 @@ fn find_and_print_path(query: &str) {
         _ => {
             eprintln!("Multiple projects match '{}'. Please choose:", query);
             for (i, (original_index, project, _score)) in matches.iter().take(5).enumerate() {
-                eprintln!("  {}: {} (index {})", i, project.display_name(), original_index);
+                eprintln!(
+                    "  {}: {} (index {})",
+                    i,
+                    project.display_name(),
+                    original_index
+                );
             }
             eprintln!("\nUse the specific index number to jump to a project.");
             std::process::exit(1);
@@ -637,8 +638,8 @@ mod tests {
 
     /// A unique, empty temp folder for one test.
     fn temp_dir(test: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("teleproj-test-{}-{}", std::process::id(), test));
+        let dir =
+            std::env::temp_dir().join(format!("teleproj-test-{}-{}", std::process::id(), test));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -664,7 +665,10 @@ mod tests {
     fn valid_config_file_is_read() {
         let path = temp_dir("valid").join(".teleproj.toml");
         fs::write(&path, "[[projects]]\npath = \"/a/blog\"\n").unwrap();
-        assert_eq!(read_config(&path).unwrap().projects, vec![project("/a/blog", None)]);
+        assert_eq!(
+            read_config(&path).unwrap().projects,
+            vec![project("/a/blog", None)]
+        );
     }
 
     #[test]
@@ -690,7 +694,12 @@ mod tests {
     #[test]
     fn init_is_a_subcommand_and_projects_still_parse() {
         let args = Args::try_parse_from(["teleproj", "init", "bash"]).unwrap();
-        assert!(matches!(args.command, Some(Command::Init { shell: Some(Shell::Bash) })));
+        assert!(matches!(
+            args.command,
+            Some(Command::Init {
+                shell: Some(Shell::Bash)
+            })
+        ));
 
         let args = Args::try_parse_from(["teleproj", "blog"]).unwrap();
         assert_eq!(args.project.as_deref(), Some("blog"));
@@ -710,7 +719,10 @@ mod tests {
 
     #[test]
     fn completion_names_offer_custom_and_folder_names() {
-        let projects = vec![project("/a/blog-app", Some("web")), project("/a/todo", None)];
+        let projects = vec![
+            project("/a/blog-app", Some("web")),
+            project("/a/todo", None),
+        ];
         assert_eq!(
             completion_names(&projects, |_| true),
             vec!["web", "blog-app", "todo"]
@@ -719,7 +731,10 @@ mod tests {
 
     #[test]
     fn completion_names_skip_missing_projects() {
-        let projects = vec![project("/a/blog", None), project("/gone/todo", Some("tasks"))];
+        let projects = vec![
+            project("/a/blog", None),
+            project("/gone/todo", Some("tasks")),
+        ];
         let names = completion_names(&projects, |p| !p.path.starts_with("/gone"));
         assert_eq!(names, vec!["blog"]);
     }
@@ -738,7 +753,10 @@ mod tests {
     #[test]
     fn completion_names_read_legacy_config() {
         let config = parse_config(r#"paths = ["/a/blog", "/a/todo"]"#).unwrap();
-        assert_eq!(completion_names(&config.projects, |_| true), vec!["blog", "todo"]);
+        assert_eq!(
+            completion_names(&config.projects, |_| true),
+            vec!["blog", "todo"]
+        );
     }
 
     #[test]
