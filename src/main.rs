@@ -25,6 +25,10 @@ struct Args {
     /// Jump to a project by index or name
     project: Option<String>,
 
+    /// Print the project names for shell completion, one per line
+    #[arg(long, hide = true)]
+    complete_names: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -64,6 +68,44 @@ const POSIX_INIT: &str = r#"tp() {
 }
 "#;
 
+/// Bash completion for `tp` and `teleproj`: the first argument completes
+/// project names (ignoring case), and `--add` uses bash's own file completion.
+const BASH_COMPLETION: &str = r#"_teleproj_complete() {
+    local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}"
+    local name quoted
+    COMPREPLY=()
+    case "$prev" in
+        -a|--add) compopt -o default 2>/dev/null; return 0 ;;
+    esac
+    [ "$COMP_CWORD" -eq 1 ] || return 0
+    case "$cur" in -*) return 0 ;; esac
+    while IFS= read -r name; do
+        if [[ "${name,,}" == "${cur,,}"* ]]; then
+            printf -v quoted '%q' "$name"
+            COMPREPLY+=("$quoted")
+        fi
+    done < <(command teleproj --complete-names 2>/dev/null)
+}
+complete -F _teleproj_complete tp teleproj
+"#;
+
+/// Zsh completion for `tp` and `teleproj`: the first argument completes
+/// project names (ignoring case), and `--add` uses zsh's own file completion.
+/// `compdef` only exists after `compinit`, so it is skipped when missing.
+const ZSH_COMPLETION: &str = r#"_teleproj_complete() {
+    if [[ ${words[CURRENT-1]} == (-a|--add) ]]; then
+        _files
+    elif (( CURRENT == 2 )) && [[ $PREFIX != -* ]]; then
+        local -a names
+        names=(${(f)"$(command teleproj --complete-names 2>/dev/null)"})
+        compadd -M 'm:{a-zA-Z}={A-Za-z}' -a names
+    fi
+}
+if (( $+functions[compdef] )); then
+    compdef _teleproj_complete tp teleproj
+fi
+"#;
+
 /// Shown when `teleproj init` is run without a shell.
 fn missing_shell_message() -> String {
     let shells: Vec<String> = Shell::value_variants()
@@ -81,10 +123,13 @@ fn missing_shell_message() -> String {
     )
 }
 
-fn init_script(shell: Shell) -> &'static str {
-    match shell {
-        Shell::Bash | Shell::Zsh => POSIX_INIT,
-    }
+/// What `teleproj init <shell>` prints: the `tp` function and its completion.
+fn init_script(shell: Shell) -> String {
+    let completion = match shell {
+        Shell::Bash => BASH_COMPLETION,
+        Shell::Zsh => ZSH_COMPLETION,
+    };
+    format!("{}\n{}", POSIX_INIT, completion)
 }
 
 /// What a jump prints: the bare path, or the path with the cd marker when
@@ -312,6 +357,32 @@ fn remove_path_by_index(index: usize) {
     }
 }
 
+/// The words shell completion offers for a project: the custom name and the
+/// folder name of every project that `exists`, without case-insensitive
+/// duplicates, in --list order.
+fn completion_names(projects: &[Project], exists: impl Fn(&Project) -> bool) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for project in projects.iter().filter(|p| exists(p)) {
+        let folder = get_project_name(Path::new(&project.path));
+        for name in project.name.iter().chain(std::iter::once(&folder)) {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                names.push(name.clone());
+            }
+        }
+    }
+    names
+}
+
+/// Prints the completion names. Prints nothing on a bad config: an error
+/// in the middle of a TAB press would only garble the prompt.
+fn print_completion_names() {
+    if let Ok(config) = read_config(&get_config_path()) {
+        for name in completion_names(&config.projects, Project::exists) {
+            println!("{}", name);
+        }
+    }
+}
+
 fn calculate_match_score(project_name: &str, query: &str) -> i32 {
     let project_lower = project_name.to_lowercase();
     let query_lower = query.to_lowercase();
@@ -436,6 +507,11 @@ fn main() {
         return;
     }
 
+    if args.complete_names {
+        print_completion_names();
+        return;
+    }
+
     if let Some(add_path_str) = args.add.as_ref() {
         add_path(add_path_str.as_str(), args.name.as_deref());
         return;
@@ -475,6 +551,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     fn project(path: &str, name: Option<&str>) -> Project {
         Project {
@@ -629,6 +706,62 @@ mod tests {
     fn missing_shell_message_lists_every_shell() {
         let message = missing_shell_message();
         assert!(message.contains("Supported shells: bash, zsh"));
+    }
+
+    #[test]
+    fn completion_names_offer_custom_and_folder_names() {
+        let projects = vec![project("/a/blog-app", Some("web")), project("/a/todo", None)];
+        assert_eq!(
+            completion_names(&projects, |_| true),
+            vec!["web", "blog-app", "todo"]
+        );
+    }
+
+    #[test]
+    fn completion_names_skip_missing_projects() {
+        let projects = vec![project("/a/blog", None), project("/gone/todo", Some("tasks"))];
+        let names = completion_names(&projects, |p| !p.path.starts_with("/gone"));
+        assert_eq!(names, vec!["blog"]);
+    }
+
+    #[test]
+    fn completion_names_have_no_duplicates() {
+        let projects = vec![
+            project("/a/blog", Some("Blog")),
+            project("/b/blog", None),
+            project("/c/api", None),
+            project("/d/api", None),
+        ];
+        assert_eq!(completion_names(&projects, |_| true), vec!["Blog", "api"]);
+    }
+
+    #[test]
+    fn completion_names_read_legacy_config() {
+        let config = parse_config(r#"paths = ["/a/blog", "/a/todo"]"#).unwrap();
+        assert_eq!(completion_names(&config.projects, |_| true), vec!["blog", "todo"]);
+    }
+
+    #[test]
+    fn init_script_includes_completion_for_tp_and_teleproj() {
+        let bash = init_script(Shell::Bash);
+        assert!(bash.starts_with(POSIX_INIT));
+        assert!(bash.contains("--complete-names"));
+        assert!(bash.contains("complete -F _teleproj_complete tp teleproj"));
+
+        let zsh = init_script(Shell::Zsh);
+        assert!(zsh.starts_with(POSIX_INIT));
+        assert!(zsh.contains("--complete-names"));
+        assert!(zsh.contains("compdef _teleproj_complete tp teleproj"));
+    }
+
+    #[test]
+    fn complete_names_flag_parses_and_is_hidden() {
+        let args = Args::try_parse_from(["teleproj", "--complete-names"]).unwrap();
+        assert!(args.complete_names);
+        assert!(args.project.is_none());
+
+        let help = Args::command().render_help().to_string();
+        assert!(!help.contains("complete-names"));
     }
 
     #[test]
