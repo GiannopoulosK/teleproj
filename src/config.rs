@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -83,11 +84,36 @@ pub fn load_config() -> Config {
     })
 }
 
+/// Replaces the file at `path` with `content` so that a crash or full disk
+/// leaves either the old file or the new one, never a half-written one:
+/// write a temp file next to it, flush it to disk, then rename it over.
+/// A symlinked config (e.g. into a dotfiles repo) stays a symlink: the
+/// file it points to is replaced instead.
+fn write_atomically(path: &Path, content: &str) -> io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let file_name = target
+        .file_name()
+        .ok_or_else(|| io::Error::other("config path has no file name"))?
+        .to_string_lossy();
+    let temp = target.with_file_name(format!("{}.tmp-{}", file_name, std::process::id()));
+
+    let result = (|| {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temp, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 pub fn save_config(config: &Config) {
     let config_path = get_config_path();
     let content = toml::to_string_pretty(config).expect("Failed to serialize config");
 
-    fs::write(&config_path, content).expect("Failed to write config file");
+    write_atomically(&config_path, &content).expect("Failed to write config file");
 }
 
 pub fn get_project_name(path: &Path) -> String {
@@ -252,5 +278,53 @@ mod tests {
         // e.g. a config written by a newer version
         assert!(parse_config("version = 2\n[[projects]]\npath = \"/a\"").is_err());
         assert!(parse_config("[[projects]]\npath = \"/a\"\nlast_used = 5").is_err());
+    }
+
+    #[test]
+    fn write_atomically_creates_and_replaces_the_file() {
+        let dir = temp_dir("atomic");
+        let path = dir.join(".teleproj.toml");
+        write_atomically(&path, "first").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+        write_atomically(&path, "second").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+        // No temp file is left behind
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![".teleproj.toml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomically_keeps_a_symlinked_config() {
+        let dir = temp_dir("atomic-symlink");
+        let real = dir.join("dotfiles-teleproj.toml");
+        let link = dir.join(".teleproj.toml");
+        fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_atomically(&link, "new").unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+    }
+
+    #[test]
+    fn write_atomically_leaves_the_old_file_on_failure() {
+        let dir = temp_dir("atomic-fail");
+        let path = dir.join(".teleproj.toml");
+        fs::write(&path, "old").unwrap();
+        // A folder where the temp file would go makes the write fail
+        let temp = dir.join(format!(".teleproj.toml.tmp-{}", std::process::id()));
+        fs::create_dir(&temp).unwrap();
+
+        assert!(write_atomically(&path, "new").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
     }
 }
