@@ -13,6 +13,7 @@ It works by maintaining a simple config file (`~/.teleproj.toml`) with your proj
 * ➖ Remove paths by index (`--remove`)
 * 📋 List all saved projects (`--list`)
 * 🔍 Fuzzy matching for project names
+* ⇥ Tab completion of project names in bash and zsh
 
 ---
 
@@ -68,6 +69,22 @@ function it adds.
 as is. Running `teleproj <project>` directly still just prints the path, for use in scripts.
 
 If you copied the older `tp()` function into your config by hand, replace it with the line above.
+
+### Tab completion
+
+The same line also sets up tab completion for `tp` and `teleproj`:
+
+```sh
+tp bl<TAB>        # → tp blog-app
+tp <TAB>          # lists every project name
+tp --add ~/Pro<TAB>   # normal file/folder completion
+```
+
+Completion offers each project's custom name and folder name, ignoring case. Projects
+whose folder no longer exists are left out. In zsh, put the `eval` line **after**
+`compinit` (most frameworks such as oh-my-zsh run it for you); otherwise only the `tp`
+function is set up. If you set up `tp` before completion existed, open a new shell to
+pick it up.
 
 ---
 
