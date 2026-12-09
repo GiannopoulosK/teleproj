@@ -130,7 +130,7 @@ fn main() {
     }
 
     if let Some(project) = args.project.as_ref() {
-        find_and_print_path(project);
+        find_and_print_path(project, args.subfolder.as_deref());
         return;
     }
 

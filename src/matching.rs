@@ -1,6 +1,6 @@
 use crate::config::{Project, get_config_path, get_project_name, get_projects, read_config};
 use crate::shell::print_jump;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn exit_missing(index: usize, project: &Project) -> ! {
     eprintln!(
@@ -159,7 +159,45 @@ fn project_match_score(project: &Project, query: &str) -> i32 {
     folder_score.max(name_score)
 }
 
-pub fn find_and_print_path(query: &str) {
+/// The folder to jump to for `subfolder` inside the project at
+/// `project_path`. It must be a relative path to a folder that exists.
+fn subfolder_target(project_path: &Path, subfolder: &str) -> Result<PathBuf, String> {
+    if Path::new(subfolder).is_absolute() {
+        return Err(format!(
+            "'{}' is an absolute path; give a folder inside the project",
+            subfolder
+        ));
+    }
+    let target = project_path.join(subfolder.trim_end_matches('/'));
+    if target.is_dir() {
+        Ok(target)
+    } else {
+        Err(format!(
+            "There is no folder '{}' in {}",
+            subfolder,
+            project_path.display()
+        ))
+    }
+}
+
+/// Jumps to the project at `project_path`, or to `subfolder` inside it.
+fn jump(project_path: &str, subfolder: Option<&str>) {
+    let Some(subfolder) = subfolder else {
+        print_jump(project_path);
+        return;
+    };
+    match subfolder_target(Path::new(project_path), subfolder) {
+        Ok(target) => print_jump(&target.display().to_string()),
+        Err(message) => {
+            eprintln!("Error: {}", message);
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Jumps to the project `query` picks (index, custom name, or fuzzy match),
+/// or to `subfolder` inside it.
+pub fn find_and_print_path(query: &str, subfolder: Option<&str>) {
     let projects = get_projects();
 
     if let Ok(index) = query.parse::<usize>()
@@ -168,7 +206,7 @@ pub fn find_and_print_path(query: &str) {
         if !project.exists() {
             exit_missing(index, project);
         }
-        print_jump(&project.path);
+        jump(&project.path, subfolder);
         return;
     }
 
@@ -181,7 +219,7 @@ pub fn find_and_print_path(query: &str) {
         if !project.exists() {
             exit_missing(index, project);
         }
-        print_jump(&project.path);
+        jump(&project.path, subfolder);
         return;
     }
 
@@ -208,7 +246,7 @@ pub fn find_and_print_path(query: &str) {
             std::process::exit(1);
         }
         1 => {
-            print_jump(&matches[0].1.path);
+            jump(&matches[0].1.path, subfolder);
         }
         _ => {
             eprintln!("Multiple projects match '{}'. Please choose:", query);
@@ -379,5 +417,48 @@ mod tests {
             completion_names(&projects, |_| true),
             vec!["blog", "tasks", "todo"]
         );
+    }
+
+    /// A project folder with a `src/components` subfolder, for one test.
+    fn project_with_subfolders(test: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("teleproj-test-{}-{}", std::process::id(), test));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/components")).unwrap();
+        std::fs::write(dir.join("README.md"), "").unwrap();
+        dir
+    }
+
+    #[test]
+    fn subfolder_target_joins_existing_folders() {
+        let dir = project_with_subfolders("sub-ok");
+        assert_eq!(subfolder_target(&dir, "src"), Ok(dir.join("src")));
+        assert_eq!(
+            subfolder_target(&dir, "src/components"),
+            Ok(dir.join("src/components"))
+        );
+        // Shell completion leaves a trailing slash
+        assert_eq!(
+            subfolder_target(&dir, "src/components/"),
+            Ok(dir.join("src/components"))
+        );
+    }
+
+    #[test]
+    fn subfolder_target_rejects_missing_folders_and_files() {
+        let dir = project_with_subfolders("sub-missing");
+        let message = subfolder_target(&dir, "docs").unwrap_err();
+        assert_eq!(
+            message,
+            format!("There is no folder 'docs' in {}", dir.display())
+        );
+        assert!(subfolder_target(&dir, "README.md").is_err());
+    }
+
+    #[test]
+    fn subfolder_target_rejects_absolute_paths() {
+        let dir = project_with_subfolders("sub-absolute");
+        let message = subfolder_target(&dir, "/etc").unwrap_err();
+        assert!(message.contains("absolute path"));
     }
 }

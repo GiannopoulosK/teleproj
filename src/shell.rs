@@ -21,16 +21,31 @@ const POSIX_INIT: &str = r#"tp() {
 "#;
 
 /// Bash completion for `tp` and `teleproj`: the first argument completes
-/// project names (ignoring case), `--remove` completes names including
-/// missing projects, and `--add` uses bash's own file completion.
+/// project names (ignoring case), the second completes folders inside that
+/// project, `--remove` completes names including missing projects, and
+/// `--add` uses bash's own file completion.
+///
+/// The project folder comes from a plain `teleproj <project>`, which only
+/// prints the path: outside the `tp` function a jump changes nothing.
 const BASH_COMPLETION: &str = r#"_teleproj_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local flag name quoted
+    local flag name quoted dir
     COMPREPLY=()
     case "$prev" in
         -a|--add) compopt -o default 2>/dev/null; return 0 ;;
         -r|--remove) flag=--complete-all-names ;;
+        -*) return 0 ;;
         *)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                dir="$(command teleproj "${prev//\\/}" 2>/dev/null)"
+                [ -d "$dir" ] || return 0
+                while IFS= read -r name; do
+                    printf -v quoted '%q' "$name/"
+                    COMPREPLY+=("$quoted")
+                done < <(cd -- "$dir" && compgen -d -- "$cur")
+                compopt -o nospace 2>/dev/null
+                return 0
+            fi
             [ "$COMP_CWORD" -eq 1 ] || return 0
             case "$cur" in -*) return 0 ;; esac
             flag=--complete-names ;;
@@ -46,8 +61,9 @@ complete -F _teleproj_complete tp teleproj
 "#;
 
 /// Zsh completion for `tp` and `teleproj`: the first argument completes
-/// project names (ignoring case), `--remove` completes names including
-/// missing projects, and `--add` uses zsh's own file completion.
+/// project names (ignoring case), the second completes folders inside that
+/// project, `--remove` completes names including missing projects, and
+/// `--add` uses zsh's own file completion.
 /// `compdef` only exists after `compinit`, so it is skipped when missing.
 const ZSH_COMPLETION: &str = r#"_teleproj_complete() {
     local flag
@@ -58,6 +74,11 @@ const ZSH_COMPLETION: &str = r#"_teleproj_complete() {
         flag=--complete-all-names
     elif (( CURRENT == 2 )) && [[ $PREFIX != -* ]]; then
         flag=--complete-names
+    elif (( CURRENT == 3 )) && [[ ${words[2]} != -* ]]; then
+        local dir
+        dir="$(command teleproj ${(Q)words[2]} 2>/dev/null)"
+        [[ -d $dir ]] && _path_files -W "$dir" -/
+        return
     else
         return 1
     fi
@@ -145,6 +166,14 @@ mod tests {
         assert!(zsh.starts_with(POSIX_INIT));
         assert!(zsh.contains("--complete-names"));
         assert!(zsh.contains("compdef _teleproj_complete tp teleproj"));
+    }
+
+    #[test]
+    fn init_script_completes_subfolders_inside_the_project() {
+        let bash = init_script(Shell::Bash);
+        assert!(bash.contains(r#"cd -- "$dir" && compgen -d -- "$cur""#));
+        let zsh = init_script(Shell::Zsh);
+        assert!(zsh.contains(r#"_path_files -W "$dir" -/"#));
     }
 
     #[test]

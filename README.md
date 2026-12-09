@@ -8,6 +8,7 @@ It works by maintaining a simple config file (`~/.teleproj.toml`) with your proj
 ## Features
 
 * 🚀 Jump into projects by **index** or **name**
+* 📂 Jump straight into a subfolder (`tp blog src/components`)
 * ➕ Add new project paths (`--add`)
 * 🏷️ Give projects custom names (`--add <PATH> --name <NAME>`)
 * ➖ Remove projects by index or name (`--remove`)
@@ -77,6 +78,7 @@ The same line also sets up tab completion for `tp` and `teleproj`:
 ```sh
 tp bl<TAB>        # → tp blog-app
 tp <TAB>          # lists every project name
+tp blog-app s<TAB>    # → tp blog-app src/ (folders inside the project)
 tp --add ~/Pro<TAB>   # normal file/folder completion
 tp --remove ol<TAB>   # → tp --remove old-site (missing projects too)
 ```
@@ -92,13 +94,14 @@ pick it up.
 ## Usage
 
 ```sh
-Usage: teleproj [OPTIONS] [PROJECT] [COMMAND]
+Usage: teleproj [OPTIONS] [PROJECT] [SUBFOLDER] [COMMAND]
 
 Commands:
   init  Print the shell function that makes `tp` cd into projects. Add `eval "$(teleproj init zsh)"` to your shell config
 
 Arguments:
-  [PROJECT]  Jump to a project by index or name
+  [PROJECT]    Jump to a project by index or name
+  [SUBFOLDER]  Jump to this folder inside the project instead, e.g. src/components
 
 Options:
   -a, --add <PATH>           Add a new project path
@@ -156,6 +159,15 @@ tp work-blog
 ```
 
 Fuzzy matching looks at both the custom name and the folder name.
+
+Jump into a folder inside a project:
+
+```sh
+tp blog src/components
+# → cd into ~/Projects/blog-app/src/components
+```
+
+The subfolder must exist inside the project; tab completion lists the project's folders.
 
 Remove a project by index or name:
 

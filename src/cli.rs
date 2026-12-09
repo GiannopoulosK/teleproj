@@ -22,6 +22,10 @@ pub struct Args {
     /// Jump to a project by index or name
     pub project: Option<String>,
 
+    /// Jump to this folder inside the project instead, e.g. src/components
+    #[arg(value_name = "SUBFOLDER")]
+    pub subfolder: Option<String>,
+
     /// Print the project names for shell completion, one per line
     #[arg(long, hide = true)]
     pub complete_names: bool,
@@ -87,6 +91,26 @@ mod tests {
         let help = Args::command().render_help().to_string();
         assert!(!help.contains("complete-names"));
         assert!(!help.contains("complete-all-names"));
+    }
+
+    #[test]
+    fn project_takes_an_optional_subfolder() {
+        let args = Args::try_parse_from(["teleproj", "blog", "src/components"]).unwrap();
+        assert_eq!(args.project.as_deref(), Some("blog"));
+        assert_eq!(args.subfolder.as_deref(), Some("src/components"));
+
+        let args = Args::try_parse_from(["teleproj", "blog"]).unwrap();
+        assert!(args.subfolder.is_none());
+
+        // `init` is still a subcommand, not a project
+        let args = Args::try_parse_from(["teleproj", "init", "zsh"]).unwrap();
+        assert!(args.project.is_none());
+        assert!(matches!(
+            args.command,
+            Some(Command::Init {
+                shell: Some(Shell::Zsh)
+            })
+        ));
     }
 
     #[test]
