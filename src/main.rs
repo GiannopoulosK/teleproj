@@ -286,11 +286,11 @@ fn add_path(path_str: &str, name: Option<&str>) {
 
     let mut config = load_config();
 
-    if let Some(name) = name {
-        if let Err(message) = validate_name(&config, name, &path_string) {
-            eprintln!("Error: {}", message);
-            std::process::exit(1);
-        }
+    if let Some(name) = name
+        && let Err(message) = validate_name(&config, name, &path_string)
+    {
+        eprintln!("Error: {}", message);
+        std::process::exit(1);
     }
 
     // If the path is already saved, only update its name (when one was given)
@@ -404,11 +404,11 @@ fn calculate_match_score(project_name: &str, query: &str) -> i32 {
     let mut current_char = query_chars.next();
 
     for c in project_lower.chars() {
-        if let Some(query_char) = current_char {
-            if c == query_char {
-                score += 1;
-                current_char = query_chars.next();
-            }
+        if let Some(query_char) = current_char
+            && c == query_char
+        {
+            score += 1;
+            current_char = query_chars.next();
         }
     }
 
@@ -430,14 +430,14 @@ fn project_match_score(project: &Project, query: &str) -> i32 {
 fn find_and_print_path(query: &str) {
     let projects = get_projects();
 
-    if let Ok(index) = query.parse::<usize>() {
-        if let Some(project) = projects.get(index) {
-            if !project.exists() {
-                exit_missing(index, project);
-            }
-            print_jump(&project.path);
-            return;
+    if let Ok(index) = query.parse::<usize>()
+        && let Some(project) = projects.get(index)
+    {
+        if !project.exists() {
+            exit_missing(index, project);
         }
+        print_jump(&project.path);
+        return;
     }
 
     // An exact custom-name match always wins
@@ -468,7 +468,7 @@ fn find_and_print_path(query: &str) {
         })
         .collect();
 
-    matches.sort_by(|a, b| b.2.cmp(&a.2));
+    matches.sort_by_key(|m| std::cmp::Reverse(m.2));
 
     match matches.len() {
         0 => {
