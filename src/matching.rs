@@ -1,5 +1,7 @@
-use crate::config::{Project, get_config_path, get_project_name, get_projects, read_config};
-use crate::shell::print_jump;
+use crate::config::{
+    Project, get_config_path, get_project_name, get_projects, now, read_config, record_visit,
+};
+use crate::shell::{in_wrapper, print_jump};
 use std::path::{Path, PathBuf};
 
 fn exit_missing(index: usize, project: &Project) -> ! {
@@ -181,16 +183,94 @@ fn subfolder_target(project_path: &Path, subfolder: &str) -> Result<PathBuf, Str
 }
 
 /// Jumps to the project at `project_path`, or to `subfolder` inside it.
+/// Inside the `tp` function the visit is recorded for frecency; plain
+/// `teleproj <project>` (scripts, shell completion) records nothing.
 fn jump(project_path: &str, subfolder: Option<&str>) {
-    let Some(subfolder) = subfolder else {
-        print_jump(project_path);
-        return;
+    let target = match subfolder {
+        None => project_path.to_string(),
+        Some(subfolder) => match subfolder_target(Path::new(project_path), subfolder) {
+            Ok(target) => target.display().to_string(),
+            Err(message) => {
+                eprintln!("Error: {}", message);
+                std::process::exit(1);
+            }
+        },
     };
-    match subfolder_target(Path::new(project_path), subfolder) {
-        Ok(target) => print_jump(&target.display().to_string()),
-        Err(message) => {
-            eprintln!("Error: {}", message);
-            std::process::exit(1);
+    if in_wrapper() {
+        record_visit(project_path);
+    }
+    print_jump(&target);
+}
+
+/// How much a project's visits count, zoxide-style: each visit is worth
+/// more the more recent the last one was (4x within an hour, 2x within a
+/// day, 0.5x within a week, 0.25x after that). In quarter points, so it
+/// stays an integer.
+fn frecency(project: &Project, now: u64) -> u64 {
+    let Some(last_visit) = project.last_visit else {
+        return 0;
+    };
+    let age = now.saturating_sub(last_visit);
+    let weight = match age {
+        0..3_600 => 16,
+        3_600..86_400 => 8,
+        86_400..604_800 => 2,
+        _ => 1,
+    };
+    u64::from(project.visits) * weight
+}
+
+/// A project that fuzzy-matches the query.
+#[derive(Debug, PartialEq)]
+struct Candidate {
+    index: usize,
+    score: i32,
+    frecency: u64,
+}
+
+/// The existing projects that match `query`, best first: by match quality
+/// (exact, prefix, contains, fuzzy), then by frecency. Ties keep --list order.
+fn rank_matches(
+    projects: &[Project],
+    query: &str,
+    exists: impl Fn(&Project) -> bool,
+    now: u64,
+) -> Vec<Candidate> {
+    let mut ranked: Vec<Candidate> = projects
+        .iter()
+        .enumerate()
+        .filter(|(_, project)| exists(project))
+        .map(|(index, project)| Candidate {
+            index,
+            score: project_match_score(project, query),
+            frecency: frecency(project, now),
+        })
+        .filter(|c| c.score > 0)
+        .collect();
+    ranked.sort_by_key(|c| std::cmp::Reverse((c.score, c.frecency)));
+    ranked
+}
+
+/// What a fuzzy jump does with the ranked matches.
+#[derive(Debug, PartialEq)]
+enum Choice {
+    NoMatch,
+    /// The best match, by index.
+    Jump(usize),
+    /// The top matches are equally good and equally used.
+    Tie,
+}
+
+fn choose(ranked: &[Candidate]) -> Choice {
+    match ranked {
+        [] => Choice::NoMatch,
+        [only] => Choice::Jump(only.index),
+        [first, second, ..] => {
+            if (first.score, first.frecency) == (second.score, second.frecency) {
+                Choice::Tie
+            } else {
+                Choice::Jump(first.index)
+            }
         }
     }
 }
@@ -224,38 +304,21 @@ pub fn find_and_print_path(query: &str, subfolder: Option<&str>) {
     }
 
     // Fuzzy matching skips missing folders but keeps the --list indices
-    let mut matches: Vec<(usize, &Project, i32)> = projects
-        .iter()
-        .enumerate()
-        .filter(|(_, project)| project.exists())
-        .filter_map(|(i, project)| {
-            let score = project_match_score(project, query);
-            if score > 0 {
-                Some((i, project, score))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    matches.sort_by_key(|m| std::cmp::Reverse(m.2));
-
-    match matches.len() {
-        0 => {
+    let ranked = rank_matches(&projects, query, Project::exists, now());
+    match choose(&ranked) {
+        Choice::NoMatch => {
             eprintln!("Error: No project found matching '{}'", query);
             std::process::exit(1);
         }
-        1 => {
-            jump(&matches[0].1.path, subfolder);
-        }
-        _ => {
+        Choice::Jump(index) => jump(&projects[index].path, subfolder),
+        Choice::Tie => {
             eprintln!("Multiple projects match '{}'. Please choose:", query);
-            for (i, (original_index, project, _score)) in matches.iter().take(5).enumerate() {
+            for (i, candidate) in ranked.iter().take(5).enumerate() {
                 eprintln!(
                     "  {}: {} (index {})",
                     i,
-                    project.display_name(),
-                    original_index
+                    projects[candidate.index].display_name(),
+                    candidate.index
                 );
             }
             eprintln!("\nUse the specific index number to jump to a project.");
@@ -460,5 +523,78 @@ mod tests {
         let dir = project_with_subfolders("sub-absolute");
         let message = subfolder_target(&dir, "/etc").unwrap_err();
         assert!(message.contains("absolute path"));
+    }
+
+    const NOW: u64 = 1_700_000_000;
+    const HOUR: u64 = 3_600;
+    const DAY: u64 = 86_400;
+
+    fn visited(path: &str, visits: u32, ago: u64) -> Project {
+        Project {
+            visits,
+            last_visit: Some(NOW - ago),
+            ..project(path, None)
+        }
+    }
+
+    #[test]
+    fn frecency_weights_recent_visits_more() {
+        assert_eq!(frecency(&project("/a", None), NOW), 0);
+        assert_eq!(frecency(&visited("/a", 3, 10), NOW), 48);
+        assert_eq!(frecency(&visited("/a", 3, 2 * HOUR), NOW), 24);
+        assert_eq!(frecency(&visited("/a", 3, 2 * DAY), NOW), 6);
+        assert_eq!(frecency(&visited("/a", 3, 30 * DAY), NOW), 3);
+    }
+
+    fn pick(projects: &[Project], query: &str) -> Choice {
+        choose(&rank_matches(projects, query, |_| true, NOW))
+    }
+
+    #[test]
+    fn most_used_wins_among_equally_good_matches() {
+        let projects = vec![
+            visited("/a/api-server", 2, 30 * DAY),
+            visited("/a/api-client", 5, HOUR / 2),
+        ];
+        assert_eq!(pick(&projects, "api"), Choice::Jump(1));
+    }
+
+    #[test]
+    fn better_match_beats_more_used() {
+        // "api" is an exact folder match; "rapid" only contains it
+        let projects = vec![visited("/a/rapid", 100, 10), project("/a/api", None)];
+        assert_eq!(pick(&projects, "api"), Choice::Jump(1));
+        // A prefix match beats a heavily used fuzzy match
+        let projects = vec![visited("/a/a-p-i", 100, 10), project("/a/apis", None)];
+        assert_eq!(pick(&projects, "api"), Choice::Jump(1));
+    }
+
+    #[test]
+    fn equally_good_and_equally_used_is_a_tie() {
+        let projects = vec![
+            project("/a/api-server", None),
+            project("/a/api-client", None),
+        ];
+        assert_eq!(pick(&projects, "api"), Choice::Tie);
+        let projects = vec![
+            visited("/a/api-server", 2, 10),
+            visited("/b/api-client", 2, 20),
+        ];
+        assert_eq!(pick(&projects, "api"), Choice::Tie);
+    }
+
+    #[test]
+    fn single_or_no_match() {
+        let projects = vec![project("/a/blog", None), project("/a/todo", None)];
+        assert_eq!(pick(&projects, "blg"), Choice::Jump(0));
+        assert_eq!(pick(&projects, "xyz"), Choice::NoMatch);
+    }
+
+    #[test]
+    fn rank_matches_skips_missing_projects_but_keeps_indices() {
+        let projects = vec![visited("/gone/api", 50, 10), project("/a/api", None)];
+        let ranked = rank_matches(&projects, "api", |p| !p.path.starts_with("/gone"), NOW);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].index, 1);
     }
 }

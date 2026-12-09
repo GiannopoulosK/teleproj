@@ -127,9 +127,14 @@ fn jump_output(path: &str, in_wrapper: bool) -> String {
     }
 }
 
+/// Whether teleproj is running inside the `tp` function, i.e. a jump will
+/// really cd. Plain `teleproj <project>` (scripts, completion) only prints.
+pub fn in_wrapper() -> bool {
+    std::env::var_os(WRAPPER_ENV).is_some()
+}
+
 pub fn print_jump(path: &str) {
-    let in_wrapper = std::env::var_os(WRAPPER_ENV).is_some();
-    println!("{}", jump_output(path, in_wrapper));
+    println!("{}", jump_output(path, in_wrapper()));
 }
 
 #[cfg(test)]

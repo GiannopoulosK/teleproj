@@ -50,6 +50,7 @@ fn add_path(path_str: &str, name: Option<&str>) {
     config.projects.push(Project {
         path: path_string.clone(),
         name: name.map(str::to_string),
+        ..Default::default()
     });
     save_config(&config);
     match name {

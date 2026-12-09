@@ -3,12 +3,22 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// How many times `tp` has jumped here (for frecency ranking).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub visits: u32,
+    /// When `tp` last jumped here, in seconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_visit: Option<u64>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Project {
@@ -49,7 +59,10 @@ pub fn parse_config(content: &str) -> Result<Config, toml::de::Error> {
     let mut projects = raw.projects;
     for path in raw.paths {
         if !projects.iter().any(|p| p.path == path) {
-            projects.push(Project { path, name: None });
+            projects.push(Project {
+                path,
+                ..Default::default()
+            });
         }
     }
     Ok(Config { projects })
@@ -110,10 +123,37 @@ fn write_atomically(path: &Path, content: &str) -> io::Result<()> {
 }
 
 pub fn save_config(config: &Config) {
-    let config_path = get_config_path();
-    let content = toml::to_string_pretty(config).expect("Failed to serialize config");
+    try_save_config(config).expect("Failed to write config file");
+}
 
-    write_atomically(&config_path, &content).expect("Failed to write config file");
+pub fn try_save_config(config: &Config) -> io::Result<()> {
+    let content = toml::to_string_pretty(config).map_err(io::Error::other)?;
+    write_atomically(&get_config_path(), &content)
+}
+
+/// Seconds since the Unix epoch.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Counts a visit to the project at `path` in `config`.
+pub fn record_visit_in(config: &mut Config, path: &str, now: u64) {
+    if let Some(project) = config.projects.iter_mut().find(|p| p.path == path) {
+        project.visits = project.visits.saturating_add(1);
+        project.last_visit = Some(now);
+    }
+}
+
+/// Counts a visit to the project at `path` in the config file. Best effort:
+/// a config that can't be read or written must never block a jump.
+pub fn record_visit(path: &str) {
+    if let Ok(mut config) = read_config(&get_config_path()) {
+        record_visit_in(&mut config, path, now());
+        let _ = try_save_config(&config);
+    }
 }
 
 pub fn get_project_name(path: &Path) -> String {
@@ -164,6 +204,7 @@ pub fn project(path: &str, name: Option<&str>) -> Project {
     Project {
         path: path.to_string(),
         name: name.map(str::to_string),
+        ..Default::default()
     }
 }
 
@@ -326,5 +367,40 @@ mod tests {
 
         assert!(write_atomically(&path, "new").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    #[test]
+    fn configs_without_visit_data_still_load() {
+        // Written before frecency existed
+        let config = parse_config("[[projects]]\npath = \"/a/blog\"\nname = \"web\"").unwrap();
+        assert_eq!(config.projects[0].visits, 0);
+        assert_eq!(config.projects[0].last_visit, None);
+    }
+
+    #[test]
+    fn visit_data_round_trips_and_is_omitted_when_unset() {
+        let mut config = Config {
+            projects: vec![project("/a/blog", None), project("/a/todo", None)],
+        };
+        record_visit_in(&mut config, "/a/blog", 1_700_000_000);
+        let content = toml::to_string_pretty(&config).unwrap();
+        assert!(content.contains("visits = 1"));
+        assert!(content.contains("last_visit = 1700000000"));
+        // The unvisited project gets no extra lines
+        assert_eq!(content.matches("visits").count(), 1);
+        assert_eq!(parse_config(&content).unwrap().projects, config.projects);
+    }
+
+    #[test]
+    fn record_visit_in_counts_and_timestamps_only_that_project() {
+        let mut config = Config {
+            projects: vec![project("/a/blog", None), project("/a/todo", None)],
+        };
+        record_visit_in(&mut config, "/a/todo", 100);
+        record_visit_in(&mut config, "/a/todo", 200);
+        record_visit_in(&mut config, "/not/saved", 300);
+        assert_eq!(config.projects[0], project("/a/blog", None));
+        assert_eq!(config.projects[1].visits, 2);
+        assert_eq!(config.projects[1].last_visit, Some(200));
     }
 }

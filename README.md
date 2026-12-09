@@ -15,6 +15,7 @@ It works by maintaining a simple config file (`~/.teleproj.toml`) with your proj
 * 🧹 Remove every project whose folder is gone (`--prune`)
 * 📋 List all saved projects (`--list`)
 * 🔍 Fuzzy matching for project names
+* 📈 Picks the project you use most when a name matches several (frecency)
 * ⇥ Tab completion of project names in bash and zsh
 
 ---
@@ -160,7 +161,18 @@ tp work-blog
 # → cd into ~/Work/blog-app (an exact custom name always wins)
 ```
 
-Fuzzy matching looks at both the custom name and the folder name.
+Fuzzy matching looks at both the custom name and the folder name. When a name matches
+several projects, the best match wins (exact, then prefix, then contains, then fuzzy), and
+among equally good matches the one you jump to most often and most recently wins:
+
+```sh
+tp api
+# → cd into ~/Projects/api-client if that's the api-* project you use most
+```
+
+Only jumps through `tp` count as visits; running `teleproj <project>` in a script doesn't.
+If the top matches are equally good and equally used, teleproj lists them and asks for an
+index instead.
 
 Jump into a folder inside a project:
 
@@ -219,7 +231,13 @@ path = "/home/user/Projects/todo-cli"
 [[projects]]
 path = "/home/user/Work/blog-app"
 name = "work-blog"
+visits = 12
+last_visit = 1796821394
 ```
+
+`visits` and `last_visit` (seconds since 1970) are written by `tp` to rank matches;
+projects you've never jumped to don't have them. The file is written atomically, so an
+interrupted save can't corrupt it, and a symlinked config stays a symlink.
 
 Older config files that use `paths = [...]` are still read, and are converted to
 this format the next time teleproj saves the config.
